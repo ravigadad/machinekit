@@ -14,6 +14,12 @@
 # The plugin reads ~/.hindsight/claude-code.json and activates on startup; tool_use
 # banks additionally get their own MCP server (claude mcp add).
 
+# A fork, because the upstream marketplace no longer carries the plugin, and
+# upstream's last release allows mcp 2.x, which the plugin's MCP server can't start
+# with.
+_HINDSIGHT_CLAUDE_CODE_MARKETPLACE_URL="https://github.com/ravigadad/hindsight.git"
+_HINDSIGHT_CLAUDE_CODE_MARKETPLACE_TAG="claude-code-v0.7.6-mcp-1.x"
+
 # This integration needs the Claude Code CLI; the resolver installs claude_code
 # before the integration's own install runs (so no preflight CLI check — that
 # would fail on a fresh machine, where all preflights run before any install).
@@ -21,31 +27,85 @@ hindsight_integration::claude_code::requires() {
   printf 'claude_code\n'
 }
 
-# Install the hindsight-memory plugin. The marketplace add and plugin install
-# mutate Claude Code's state (and hit the network), so the step is gated on
-# dry-run; the install itself is guarded for idempotency.
-#
-# VERIFY IN VM. The marketplace/plugin command shapes and the idempotency of
-# re-adding a marketplace are from the upstream docs, not a live run.
 hindsight_integration::claude_code::install() {
   if input::is_dry_run; then
-    logging::dry_run "would add the hindsight marketplace and install the hindsight-memory plugin"
+    logging::dry_run "would ensure the hindsight-memory plugin is installed from $_HINDSIGHT_CLAUDE_CODE_MARKETPLACE_URL at $_HINDSIGHT_CLAUDE_CODE_MARKETPLACE_TAG, replacing any other hindsight marketplace"
     return 0
   fi
+  hindsight_integration::claude_code::_ensure_marketplace
+  hindsight_integration::claude_code::_ensure_plugin
+}
+
+# Claude Code refuses to add a marketplace under a name already registered from
+# another source. Removing the old one also uninstalls its plugin, which is what
+# makes _ensure_plugin install the pinned version.
+hindsight_integration::claude_code::_ensure_marketplace() {
+  local marketplace
+  marketplace=${ hindsight_integration::claude_code::_registered_marketplace; }
+  if hindsight_integration::claude_code::_is_pinned_marketplace "$marketplace"; then
+    logging::debug "hindsight_integration::claude_code: hindsight marketplace already at $_HINDSIGHT_CLAUDE_CODE_MARKETPLACE_TAG"
+    return 0
+  fi
+  if [ -n "$marketplace" ]; then
+    hindsight_integration::claude_code::_remove_marketplace
+  fi
   hindsight_integration::claude_code::_add_marketplace
-  if hindsight_integration::claude_code::_plugin_installed; then
+}
+
+hindsight_integration::claude_code::_ensure_plugin() {
+  local plugin_installed
+  plugin_installed=${ hindsight_integration::claude_code::_plugin_installed; }
+  if [ "$plugin_installed" = true ]; then
     logging::debug "hindsight_integration::claude_code: hindsight-memory plugin already installed"
     return 0
   fi
-  claude plugin install hindsight-memory
+  hindsight_integration::claude_code::_install_plugin
+}
+
+hindsight_integration::claude_code::_registered_marketplace() {
+  local marketplaces
+  { marketplaces=$(hindsight_integration::claude_code::_claude_plugin marketplace list --json) \
+      && jq -c '.[] | select(.name == "hindsight")' <<< "$marketplaces"; } \
+    || lifecycle::fail "hindsight_integration: could not read Claude Code's plugin marketplaces (claude plugin marketplace list --json)."
+}
+
+hindsight_integration::claude_code::_is_pinned_marketplace() {
+  jq -e --arg url "$_HINDSIGHT_CLAUDE_CODE_MARKETPLACE_URL" --arg tag "$_HINDSIGHT_CLAUDE_CODE_MARKETPLACE_TAG" \
+    '.source == "git" and .url == $url and .ref == $tag' <<< "$1" >/dev/null
+}
+
+hindsight_integration::claude_code::_remove_marketplace() {
+  hindsight_integration::claude_code::_claude_plugin marketplace remove hindsight \
+    || lifecycle::fail "hindsight_integration: could not remove the existing hindsight marketplace from Claude Code. Fix the error above and re-apply."
 }
 
 hindsight_integration::claude_code::_add_marketplace() {
-  claude plugin marketplace add vectorize-io/hindsight
+  hindsight_integration::claude_code::_claude_plugin marketplace add \
+    "$_HINDSIGHT_CLAUDE_CODE_MARKETPLACE_URL#$_HINDSIGHT_CLAUDE_CODE_MARKETPLACE_TAG" \
+    --sparse .claude-plugin hindsight-integrations/claude-code \
+    || lifecycle::fail "hindsight_integration: could not add the hindsight marketplace to Claude Code. Fix the error above and re-apply."
 }
 
+# Prints true or false rather than returning it, so a failed read stops the run
+# instead of passing for "not installed". A project's own install doesn't count:
+# it covers only that project.
 hindsight_integration::claude_code::_plugin_installed() {
-  claude plugin list 2>/dev/null | grep -q hindsight-memory
+  local plugins
+  { plugins=$(hindsight_integration::claude_code::_claude_plugin list --json) \
+      && jq 'any(.[]; .id == "hindsight-memory@hindsight" and .scope == "user")' <<< "$plugins"; } \
+    || lifecycle::fail "hindsight_integration: could not read Claude Code's installed plugins (claude plugin list --json)."
+}
+
+hindsight_integration::claude_code::_install_plugin() {
+  hindsight_integration::claude_code::_claude_plugin install hindsight-memory@hindsight \
+    || lifecycle::fail "hindsight_integration: could not install the hindsight-memory plugin in Claude Code. Fix the error above and re-apply."
+}
+
+# `claude plugin` also edits the .claude/settings.json of the directory it runs in.
+# From $HOME that file is the default profile's, even when CLAUDE_CONFIG_DIR selects
+# another, so run it from a directory that has no project settings.
+hindsight_integration::claude_code::_claude_plugin() {
+  ( cd / && claude plugin "$@" )
 }
 
 hindsight_integration::claude_code::config_present() {

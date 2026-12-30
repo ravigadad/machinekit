@@ -24,31 +24,240 @@ setup() {
 
 @test "install in dry-run reports and touches nothing" {
   mktest::stub_function input::is_dry_run
-  mktest::stub_function hindsight_integration::claude_code::_add_marketplace
+  mktest::stub_function hindsight_integration::claude_code::_ensure_marketplace
+  mktest::stub_function hindsight_integration::claude_code::_ensure_plugin
   mktest::stub_function claude
   hindsight_integration::claude_code::install
-  mktest::assert_stub_not_called hindsight_integration::claude_code::_add_marketplace
+  mktest::assert_stub_not_called hindsight_integration::claude_code::_ensure_marketplace
+  mktest::assert_stub_not_called hindsight_integration::claude_code::_ensure_plugin
   mktest::assert_stub_not_called claude
   mktest::assert_stub_called logging::dry_run
 }
 
-@test "install adds the marketplace and installs the plugin when absent" {
+@test "install settles the marketplace, then the plugin" {
   STUB_RETURN=1 mktest::stub_function input::is_dry_run
-  mktest::stub_function hindsight_integration::claude_code::_add_marketplace
-  STUB_RETURN=1 mktest::stub_function hindsight_integration::claude_code::_plugin_installed
-  mktest::stub_function claude "plugin" "install" "hindsight-memory"
+  mktest::stub_function hindsight_integration::claude_code::_ensure_marketplace
+  mktest::stub_function hindsight_integration::claude_code::_ensure_plugin
   hindsight_integration::claude_code::install
-  mktest::assert_stub_called_in_order hindsight_integration::claude_code::_add_marketplace
-  mktest::assert_stub_called claude "plugin" "install" "hindsight-memory"
+  mktest::assert_stub_called_in_order hindsight_integration::claude_code::_ensure_marketplace
+  mktest::assert_stub_called_in_order hindsight_integration::claude_code::_ensure_plugin
 }
 
-@test "install skips the plugin install when already present" {
-  STUB_RETURN=1 mktest::stub_function input::is_dry_run
+# --- _ensure_marketplace ---
+
+stub_marketplace_changes() {
+  mktest::stub_function hindsight_integration::claude_code::_remove_marketplace
   mktest::stub_function hindsight_integration::claude_code::_add_marketplace
-  mktest::stub_function hindsight_integration::claude_code::_plugin_installed
-  mktest::stub_function claude
-  hindsight_integration::claude_code::install
-  mktest::assert_stub_not_called claude "plugin" "install" "hindsight-memory"
+}
+
+@test "_ensure_marketplace adds the marketplace when none is registered" {
+  STUB_OUTPUT="" mktest::stub_function hindsight_integration::claude_code::_registered_marketplace
+  STUB_RETURN=1 mktest::stub_function hindsight_integration::claude_code::_is_pinned_marketplace ""
+  stub_marketplace_changes
+  hindsight_integration::claude_code::_ensure_marketplace
+  mktest::assert_stub_not_called hindsight_integration::claude_code::_remove_marketplace
+  mktest::assert_stub_called hindsight_integration::claude_code::_add_marketplace
+}
+
+@test "_ensure_marketplace replaces a marketplace registered from elsewhere" {
+  STUB_OUTPUT="fake-marketplace" mktest::stub_function hindsight_integration::claude_code::_registered_marketplace
+  STUB_RETURN=1 mktest::stub_function hindsight_integration::claude_code::_is_pinned_marketplace "fake-marketplace"
+  stub_marketplace_changes
+  hindsight_integration::claude_code::_ensure_marketplace
+  mktest::assert_stub_called_in_order hindsight_integration::claude_code::_remove_marketplace
+  mktest::assert_stub_called_in_order hindsight_integration::claude_code::_add_marketplace
+}
+
+@test "_ensure_marketplace leaves the pinned marketplace alone" {
+  STUB_OUTPUT="fake-marketplace" mktest::stub_function hindsight_integration::claude_code::_registered_marketplace
+  mktest::stub_function hindsight_integration::claude_code::_is_pinned_marketplace "fake-marketplace"
+  stub_marketplace_changes
+  hindsight_integration::claude_code::_ensure_marketplace
+  mktest::assert_stub_not_called hindsight_integration::claude_code::_remove_marketplace
+  mktest::assert_stub_not_called hindsight_integration::claude_code::_add_marketplace
+}
+
+@test "_ensure_marketplace stops when reading the registered marketplace fails" {
+  STUB_EXIT=97 mktest::stub_function hindsight_integration::claude_code::_registered_marketplace
+  mktest::stub_function hindsight_integration::claude_code::_is_pinned_marketplace
+  stub_marketplace_changes
+  run hindsight_integration::claude_code::_ensure_marketplace
+  [ "$status" -eq 97 ]
+  mktest::assert_stub_not_called hindsight_integration::claude_code::_add_marketplace
+}
+
+# --- _ensure_plugin ---
+
+@test "_ensure_plugin installs the plugin when absent" {
+  STUB_OUTPUT="false" mktest::stub_function hindsight_integration::claude_code::_plugin_installed
+  mktest::stub_function hindsight_integration::claude_code::_install_plugin
+  hindsight_integration::claude_code::_ensure_plugin
+  mktest::assert_stub_called hindsight_integration::claude_code::_install_plugin
+}
+
+@test "_ensure_plugin skips the install when the plugin is present" {
+  STUB_OUTPUT="true" mktest::stub_function hindsight_integration::claude_code::_plugin_installed
+  mktest::stub_function hindsight_integration::claude_code::_install_plugin
+  hindsight_integration::claude_code::_ensure_plugin
+  mktest::assert_stub_not_called hindsight_integration::claude_code::_install_plugin
+}
+
+@test "_ensure_plugin stops when reading the installed plugins fails" {
+  STUB_EXIT=97 mktest::stub_function hindsight_integration::claude_code::_plugin_installed
+  mktest::stub_function hindsight_integration::claude_code::_install_plugin
+  run hindsight_integration::claude_code::_ensure_plugin
+  [ "$status" -eq 97 ]
+  mktest::assert_stub_not_called hindsight_integration::claude_code::_install_plugin
+}
+
+# --- _registered_marketplace ---
+
+@test "_registered_marketplace returns the hindsight entry" {
+  STUB_OUTPUT='[{"name":"other","source":"github"},{"name":"hindsight","source":"fake-source"}]' \
+    mktest::stub_function hindsight_integration::claude_code::_claude_plugin marketplace list --json
+  run hindsight_integration::claude_code::_registered_marketplace
+  [ "$status" -eq 0 ]
+  [ "$output" = '{"name":"hindsight","source":"fake-source"}' ]
+}
+
+@test "_registered_marketplace returns nothing when hindsight isn't registered" {
+  STUB_OUTPUT='[{"name":"other","source":"github"}]' \
+    mktest::stub_function hindsight_integration::claude_code::_claude_plugin marketplace list --json
+  run hindsight_integration::claude_code::_registered_marketplace
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+}
+
+@test "_registered_marketplace fails when the marketplaces can't be listed" {
+  STUB_RETURN=1 mktest::stub_function hindsight_integration::claude_code::_claude_plugin marketplace list --json
+  STUB_EXIT=1 mktest::stub_function lifecycle::fail
+  run ! hindsight_integration::claude_code::_registered_marketplace
+  MATCH="marketplaces" mktest::assert_stub_called lifecycle::fail
+}
+
+@test "_registered_marketplace fails when the listing isn't JSON" {
+  STUB_OUTPUT="not json" mktest::stub_function hindsight_integration::claude_code::_claude_plugin marketplace list --json
+  STUB_EXIT=1 mktest::stub_function lifecycle::fail
+  run ! hindsight_integration::claude_code::_registered_marketplace
+  MATCH="marketplaces" mktest::assert_stub_called lifecycle::fail
+}
+
+# --- _is_pinned_marketplace ---
+
+marketplace_json() {
+  jq -nc --arg source "$1" --arg url "$2" --arg ref "$3" \
+    '{name: "hindsight", source: $source, url: $url, ref: $ref}'
+}
+
+@test "_is_pinned_marketplace accepts the pinned repository and tag" {
+  hindsight_integration::claude_code::_is_pinned_marketplace \
+    "$(marketplace_json git "$_HINDSIGHT_CLAUDE_CODE_MARKETPLACE_URL" "$_HINDSIGHT_CLAUDE_CODE_MARKETPLACE_TAG")"
+}
+
+@test "_is_pinned_marketplace rejects another tag" {
+  run ! hindsight_integration::claude_code::_is_pinned_marketplace \
+    "$(marketplace_json git "$_HINDSIGHT_CLAUDE_CODE_MARKETPLACE_URL" "fake-tag")"
+}
+
+@test "_is_pinned_marketplace rejects another repository" {
+  run ! hindsight_integration::claude_code::_is_pinned_marketplace \
+    "$(marketplace_json git "https://example.com/fake.git" "$_HINDSIGHT_CLAUDE_CODE_MARKETPLACE_TAG")"
+}
+
+@test "_is_pinned_marketplace rejects a github shorthand source" {
+  run ! hindsight_integration::claude_code::_is_pinned_marketplace \
+    '{"name":"hindsight","source":"github","repo":"fake-owner/fake-repo"}'
+}
+
+@test "_is_pinned_marketplace rejects an absent marketplace" {
+  run ! hindsight_integration::claude_code::_is_pinned_marketplace ""
+}
+
+# --- _remove_marketplace ---
+
+@test "_remove_marketplace removes the hindsight marketplace" {
+  mktest::stub_function hindsight_integration::claude_code::_claude_plugin
+  hindsight_integration::claude_code::_remove_marketplace
+  mktest::assert_stub_called hindsight_integration::claude_code::_claude_plugin marketplace remove hindsight
+}
+
+@test "_remove_marketplace fails when the removal fails" {
+  STUB_RETURN=1 mktest::stub_function hindsight_integration::claude_code::_claude_plugin marketplace remove hindsight
+  STUB_EXIT=1 mktest::stub_function lifecycle::fail
+  run ! hindsight_integration::claude_code::_remove_marketplace
+  MATCH="remove" mktest::assert_stub_called lifecycle::fail
+}
+
+# --- _add_marketplace ---
+
+@test "_add_marketplace adds the pinned tag, checking out only the plugin" {
+  mktest::stub_function hindsight_integration::claude_code::_claude_plugin
+  hindsight_integration::claude_code::_add_marketplace
+  mktest::assert_stub_called hindsight_integration::claude_code::_claude_plugin marketplace add \
+    "$_HINDSIGHT_CLAUDE_CODE_MARKETPLACE_URL#$_HINDSIGHT_CLAUDE_CODE_MARKETPLACE_TAG" \
+    --sparse .claude-plugin hindsight-integrations/claude-code
+}
+
+@test "_add_marketplace fails when the add fails" {
+  STUB_RETURN=1 mktest::stub_function hindsight_integration::claude_code::_claude_plugin
+  STUB_EXIT=1 mktest::stub_function lifecycle::fail
+  run ! hindsight_integration::claude_code::_add_marketplace
+  MATCH="add" mktest::assert_stub_called lifecycle::fail
+}
+
+# --- _plugin_installed ---
+
+@test "_plugin_installed is true when the plugin is installed for the user" {
+  STUB_OUTPUT='[{"id":"other@fake","scope":"user"},{"id":"hindsight-memory@hindsight","scope":"user"}]' \
+    mktest::stub_function hindsight_integration::claude_code::_claude_plugin list --json
+  run hindsight_integration::claude_code::_plugin_installed
+  [ "$status" -eq 0 ]
+  [ "$output" = "true" ]
+}
+
+@test "_plugin_installed is false when only a project has the plugin" {
+  STUB_OUTPUT='[{"id":"hindsight-memory@hindsight","scope":"project"}]' \
+    mktest::stub_function hindsight_integration::claude_code::_claude_plugin list --json
+  run hindsight_integration::claude_code::_plugin_installed
+  [ "$status" -eq 0 ]
+  [ "$output" = "false" ]
+}
+
+@test "_plugin_installed fails when the plugins can't be listed" {
+  STUB_RETURN=1 mktest::stub_function hindsight_integration::claude_code::_claude_plugin list --json
+  STUB_EXIT=1 mktest::stub_function lifecycle::fail
+  run ! hindsight_integration::claude_code::_plugin_installed
+  MATCH="plugins" mktest::assert_stub_called lifecycle::fail
+}
+
+# --- _install_plugin ---
+
+@test "_install_plugin installs the plugin from the hindsight marketplace" {
+  mktest::stub_function hindsight_integration::claude_code::_claude_plugin
+  hindsight_integration::claude_code::_install_plugin
+  mktest::assert_stub_called hindsight_integration::claude_code::_claude_plugin install hindsight-memory@hindsight
+}
+
+@test "_install_plugin fails when the install fails" {
+  STUB_RETURN=1 mktest::stub_function hindsight_integration::claude_code::_claude_plugin install hindsight-memory@hindsight
+  STUB_EXIT=1 mktest::stub_function lifecycle::fail
+  run ! hindsight_integration::claude_code::_install_plugin
+  MATCH="install" mktest::assert_stub_called lifecycle::fail
+}
+
+# --- _claude_plugin ---
+
+@test "_claude_plugin runs claude plugin from the root directory" {
+  claude() { printf '%s|' "$PWD" "$@"; }
+  run hindsight_integration::claude_code::_claude_plugin fake-command --fake-flag
+  [ "$status" -eq 0 ]
+  [ "$output" = "/|plugin|fake-command|--fake-flag|" ]
+}
+
+@test "_claude_plugin reports claude's failure" {
+  STUB_RETURN=3 mktest::stub_function claude plugin fake-command
+  run hindsight_integration::claude_code::_claude_plugin fake-command
+  [ "$status" -eq 3 ]
 }
 
 # --- config_present ---

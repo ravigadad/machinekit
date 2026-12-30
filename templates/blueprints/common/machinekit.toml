@@ -92,6 +92,8 @@
 # # Optional overrides (unset → Hindsight's own default for that setting):
 # # llm_model    = "claude-opus-4-8"
 # # llm_base_url = "https://example.openai.azure.com/..."  # override the provider API base URL (Azure OpenAI, a local endpoint, …)
+# # llm_temperature = "none"  # a number, or "none" to send no temperature (for models that reject it)
+# # llm_extra_body  = { reasoning_effort = "none" }  # extra fields for the provider's request body
 # # image     = "ghcr.io/vectorize-io/hindsight:latest"
 # # db_name   = "hindsight"
 # # db_user   = "hindsight"
