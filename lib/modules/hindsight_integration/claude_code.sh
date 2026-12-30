@@ -18,7 +18,10 @@
 # upstream's last release allows mcp 2.x, which the plugin's MCP server can't start
 # with.
 _HINDSIGHT_CLAUDE_CODE_MARKETPLACE_URL="https://github.com/ravigadad/hindsight.git"
-_HINDSIGHT_CLAUDE_CODE_MARKETPLACE_TAG="claude-code-v0.7.6-mcp-1.x"
+# Each new fork tag must set the version in the plugin's plugin.json to one that no
+# upstream release or earlier fork tag has used. Claude Code identifies a plugin's
+# files by version alone, so if a version is reused, a profile may keep its old files.
+_HINDSIGHT_CLAUDE_CODE_MARKETPLACE_TAG="claude-code-v0.7.6-fork.1"
 
 # This integration needs the Claude Code CLI; the resolver installs claude_code
 # before the integration's own install runs (so no preflight CLI check — that
