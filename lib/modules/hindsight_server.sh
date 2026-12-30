@@ -50,6 +50,14 @@ hindsight_server::preflight() {
     "hindsight_server: set [module.hindsight_server] llm_provider in your blueprint config."
   hindsight_server::_llm_key_available || lifecycle::fail \
     "hindsight_server: supply the $(hindsight::secrets::name llm_api_key) secret, or an already-assembled ~/$(hindsight_server::_env_rel)."
+  hindsight_server::_validate_llm_extra_body
+}
+
+hindsight_server::_validate_llm_extra_body() {
+  local extra_body
+  extra_body=${ hindsight_server::_llm_extra_body; }
+  jq -e 'type == "object" or . == null' <<< "$extra_body" >/dev/null || lifecycle::fail \
+    "hindsight_server: [module.hindsight_server] llm_extra_body must be a table, e.g. { reasoning_effort = \"none\" }."
 }
 
 # The LLM key is the one secret machinekit cannot generate. It is satisfied
@@ -238,13 +246,18 @@ hindsight_server::_place_compose() {
 # reads and that extra_hosts resolves before trusting this shape.
 hindsight_server::_render_compose() {
   local db_url model model_line="" base_url base_url_line="" image api_port ui_port env_path llm_provider
+  local temperature temperature_line="" extra_body extra_body_line=""
   db_url=${ hindsight_server::_database_url; }
-  # Pre-resolve the optional model/base-url lines (newline-prefixed when set,
-  # empty when not) rather than escaping quotes inside the heredoc, where \" wouldn't.
+  # The optional LLM lines are assembled outside the heredoc, because \" inside it
+  # would keep its backslash.
   model=${ hindsight_server::_llm_model; }
   [ -n "$model" ] && model_line=$'\n'"      HINDSIGHT_API_LLM_MODEL: \"$model\""
   base_url=${ hindsight_server::_llm_base_url; }
   [ -n "$base_url" ] && base_url_line=$'\n'"      HINDSIGHT_API_LLM_BASE_URL: \"$base_url\""
+  temperature=${ hindsight_server::_llm_temperature; }
+  [ -n "$temperature" ] && temperature_line=$'\n'"      HINDSIGHT_API_LLM_TEMPERATURE: \"$temperature\""
+  extra_body=${ hindsight_server::_llm_extra_body; }
+  [ "$extra_body" != null ] && extra_body_line=$'\n'"      HINDSIGHT_API_LLM_EXTRA_BODY: $(hindsight_server::_compose_scalar "$extra_body")"
   image=${ hindsight_server::_image; }
   api_port=${ hindsight_server::_api_port; }
   ui_port=${ hindsight_server::_ui_port; }
@@ -261,7 +274,7 @@ services:
     env_file:
       - $env_path
     environment:
-      HINDSIGHT_API_LLM_PROVIDER: "$llm_provider"$model_line$base_url_line
+      HINDSIGHT_API_LLM_PROVIDER: "$llm_provider"$model_line$base_url_line$temperature_line$extra_body_line
       HINDSIGHT_API_TENANT_EXTENSION: "hindsight_api.extensions.builtin.tenant:ApiKeyTenantExtension"
       HINDSIGHT_API_DATABASE_URL: "$db_url"
       HINDSIGHT_API_PORT: "8888"
@@ -274,6 +287,12 @@ networks:
   machinekit:
     external: true
 YAML
+}
+
+# A JSON string literal is also a valid YAML one, so jq does the quoting. Doubling
+# each `$` keeps docker compose from interpolating it.
+hindsight_server::_compose_scalar() {
+  jq -n --arg value "$1" '$value | gsub("\\$"; "$$")'
 }
 
 # The container's DATABASE_URL. connection_string yields a passwordless URL for
@@ -354,6 +373,16 @@ hindsight_server::_llm_model() {
 # endpoint). Unset → omitted, so Hindsight uses the provider's default base URL.
 hindsight_server::_llm_base_url() {
   config::get "module.hindsight_server.llm_base_url" --default ""
+}
+
+# "none" makes Hindsight send no temperature at all, for models that reject the
+# parameter. When unset, each operation keeps Hindsight's own temperature.
+hindsight_server::_llm_temperature() {
+  config::get "module.hindsight_server.llm_temperature" --default ""
+}
+
+hindsight_server::_llm_extra_body() {
+  config::get_json "module.hindsight_server.llm_extra_body" "null"
 }
 
 hindsight_server::_db_name() {

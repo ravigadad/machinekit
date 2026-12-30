@@ -42,9 +42,11 @@ setup() {
 @test "preflight passes when the provider is set and the llm key is available" {
   STUB_OUTPUT="anthropic" mktest::stub_function hindsight_server::_llm_provider
   mktest::stub_function hindsight_server::_llm_key_available
+  mktest::stub_function hindsight_server::_validate_llm_extra_body
   STUB_EXIT=1 mktest::stub_function lifecycle::fail
   hindsight_server::preflight
   mktest::assert_stub_not_called lifecycle::fail
+  mktest::assert_stub_called hindsight_server::_validate_llm_extra_body
 }
 
 @test "preflight fails when no llm_provider is configured" {
@@ -69,6 +71,36 @@ setup() {
   mktest::stub_function hindsight_server::_llm_key_available
   STUB_EXIT=1 mktest::stub_function lifecycle::fail
   run hindsight_server::preflight
+  [ "$status" -eq 97 ]
+}
+
+# --- hindsight_server::_validate_llm_extra_body ---
+
+@test "_validate_llm_extra_body accepts a table" {
+  STUB_OUTPUT='{"fake_key":"fake-value"}' mktest::stub_function hindsight_server::_llm_extra_body
+  STUB_EXIT=1 mktest::stub_function lifecycle::fail
+  hindsight_server::_validate_llm_extra_body
+  mktest::assert_stub_not_called lifecycle::fail
+}
+
+@test "_validate_llm_extra_body accepts an unset extra body" {
+  STUB_OUTPUT="null" mktest::stub_function hindsight_server::_llm_extra_body
+  STUB_EXIT=1 mktest::stub_function lifecycle::fail
+  hindsight_server::_validate_llm_extra_body
+  mktest::assert_stub_not_called lifecycle::fail
+}
+
+@test "_validate_llm_extra_body fails on a JSON string" {
+  STUB_OUTPUT='"{\"fake_key\":\"fake-value\"}"' mktest::stub_function hindsight_server::_llm_extra_body
+  STUB_EXIT=1 mktest::stub_function lifecycle::fail
+  run ! hindsight_server::_validate_llm_extra_body
+  MATCH="llm_extra_body" mktest::assert_stub_called lifecycle::fail
+}
+
+@test "_validate_llm_extra_body stops when reading the extra body fails" {
+  STUB_EXIT=97 mktest::stub_function hindsight_server::_llm_extra_body
+  STUB_EXIT=1 mktest::stub_function lifecycle::fail
+  run hindsight_server::_validate_llm_extra_body
   [ "$status" -eq 97 ]
 }
 
@@ -429,6 +461,8 @@ setup() {
   STUB_OUTPUT="anthropic" mktest::stub_function hindsight_server::_llm_provider
   STUB_OUTPUT="" mktest::stub_function hindsight_server::_llm_model
   STUB_OUTPUT="" mktest::stub_function hindsight_server::_llm_base_url
+  STUB_OUTPUT="" mktest::stub_function hindsight_server::_llm_temperature
+  STUB_OUTPUT="null" mktest::stub_function hindsight_server::_llm_extra_body
   STUB_OUTPUT="postgresql://hs:\${MACHINEKIT_HINDSIGHT_DB_PASSWORD}@host.docker.internal:5432/hs" \
     mktest::stub_function hindsight_server::_database_url
   run hindsight_server::_render_compose
@@ -447,9 +481,10 @@ setup() {
   [[ "$output" == *"networks:"* ]]
   [[ "$output" == *"machinekit:"* ]]
   [[ "$output" == *"external: true"* ]]
-  # Model and base URL omitted when unset, so Hindsight applies its own defaults.
   [[ "$output" != *"HINDSIGHT_API_LLM_MODEL"* ]]
   [[ "$output" != *"HINDSIGHT_API_LLM_BASE_URL"* ]]
+  [[ "$output" != *"HINDSIGHT_API_LLM_TEMPERATURE"* ]]
+  [[ "$output" != *"HINDSIGHT_API_LLM_EXTRA_BODY"* ]]
 }
 
 @test "_render_compose includes the llm model when one is configured" {
@@ -460,6 +495,8 @@ setup() {
   STUB_OUTPUT="anthropic" mktest::stub_function hindsight_server::_llm_provider
   STUB_OUTPUT="claude-opus-4-8" mktest::stub_function hindsight_server::_llm_model
   STUB_OUTPUT="" mktest::stub_function hindsight_server::_llm_base_url
+  STUB_OUTPUT="" mktest::stub_function hindsight_server::_llm_temperature
+  STUB_OUTPUT="null" mktest::stub_function hindsight_server::_llm_extra_body
   STUB_OUTPUT="postgresql://hs@host.docker.internal:5432/hs" mktest::stub_function hindsight_server::_database_url
   run hindsight_server::_render_compose
   [ "$status" -eq 0 ]
@@ -474,6 +511,8 @@ setup() {
   STUB_OUTPUT="anthropic" mktest::stub_function hindsight_server::_llm_provider
   STUB_OUTPUT="" mktest::stub_function hindsight_server::_llm_model
   STUB_OUTPUT="https://azure.example/openai" mktest::stub_function hindsight_server::_llm_base_url
+  STUB_OUTPUT="" mktest::stub_function hindsight_server::_llm_temperature
+  STUB_OUTPUT="null" mktest::stub_function hindsight_server::_llm_extra_body
   STUB_OUTPUT="postgresql://hs@host.docker.internal:5432/hs" mktest::stub_function hindsight_server::_database_url
   run hindsight_server::_render_compose
   [ "$status" -eq 0 ]
@@ -486,11 +525,30 @@ stub_render_compose_collaborators() {
   STUB_OUTPUT="fake/database-url" mktest::stub_function hindsight_server::_database_url
   STUB_OUTPUT="" mktest::stub_function hindsight_server::_llm_model
   STUB_OUTPUT="" mktest::stub_function hindsight_server::_llm_base_url
+  STUB_OUTPUT="" mktest::stub_function hindsight_server::_llm_temperature
+  STUB_OUTPUT="null" mktest::stub_function hindsight_server::_llm_extra_body
   STUB_OUTPUT="fake/image" mktest::stub_function hindsight_server::_image
   STUB_OUTPUT="1234" mktest::stub_function hindsight_server::_api_port
   STUB_OUTPUT="5678" mktest::stub_function hindsight_server::_ui_port
   STUB_OUTPUT="/fake/hindsight.env" mktest::stub_function hindsight_server::_env_path
   STUB_OUTPUT="fake-provider" mktest::stub_function hindsight_server::_llm_provider
+}
+
+@test "_render_compose includes the llm temperature when one is configured" {
+  STUB_OUTPUT="none" mktest::stub_function hindsight_server::_llm_temperature
+  stub_render_compose_collaborators
+  run hindsight_server::_render_compose
+  [ "$status" -eq 0 ]
+  [[ "$output" == *$'\n      HINDSIGHT_API_LLM_TEMPERATURE: "none"\n'* ]]
+}
+
+@test "_render_compose includes the llm extra body when one is configured" {
+  STUB_OUTPUT='{"fake_key":1}' mktest::stub_function hindsight_server::_llm_extra_body
+  STUB_OUTPUT='"fake-scalar"' mktest::stub_function hindsight_server::_compose_scalar '{"fake_key":1}'
+  stub_render_compose_collaborators
+  run hindsight_server::_render_compose
+  [ "$status" -eq 0 ]
+  [[ "$output" == *$'\n      HINDSIGHT_API_LLM_EXTRA_BODY: "fake-scalar"\n'* ]]
 }
 
 @test "_render_compose stops when building the database url fails" {
@@ -509,6 +567,20 @@ stub_render_compose_collaborators() {
 
 @test "_render_compose stops when reading the llm base url fails" {
   STUB_EXIT=97 mktest::stub_function hindsight_server::_llm_base_url
+  stub_render_compose_collaborators
+  run hindsight_server::_render_compose
+  [ "$status" -eq 97 ]
+}
+
+@test "_render_compose stops when reading the llm temperature fails" {
+  STUB_EXIT=97 mktest::stub_function hindsight_server::_llm_temperature
+  stub_render_compose_collaborators
+  run hindsight_server::_render_compose
+  [ "$status" -eq 97 ]
+}
+
+@test "_render_compose stops when reading the llm extra body fails" {
+  STUB_EXIT=97 mktest::stub_function hindsight_server::_llm_extra_body
   stub_render_compose_collaborators
   run hindsight_server::_render_compose
   [ "$status" -eq 97 ]
@@ -540,6 +612,16 @@ stub_render_compose_collaborators() {
   stub_render_compose_collaborators
   run hindsight_server::_render_compose
   [ "$status" -eq 97 ]
+}
+
+# --- hindsight_server::_compose_scalar ---
+
+@test "_compose_scalar quotes the value and escapes its quotes, backslashes, and dollar signs" {
+  # shellcheck disable=SC2016  # the dollar signs are meant to stay literal
+  run hindsight_server::_compose_scalar '{"a":"b\c","d":"${E}$$"}'
+  [ "$status" -eq 0 ]
+  # shellcheck disable=SC2016  # the dollar signs are meant to stay literal
+  [ "$output" = '"{\"a\":\"b\\c\",\"d\":\"$${E}$$$$\"}"' ]
 }
 
 # --- hindsight_server::_database_url ---
@@ -661,6 +743,24 @@ stub_render_compose_collaborators() {
     "module.hindsight_server.llm_provider" --default ""
   run hindsight_server::_llm_provider
   [ "$output" = "openai" ]
+}
+
+# --- hindsight_server::_llm_temperature ---
+
+@test "_llm_temperature reads module.hindsight_server.llm_temperature with no default" {
+  STUB_OUTPUT="fake-temperature" mktest::stub_function config::get \
+    "module.hindsight_server.llm_temperature" --default ""
+  run hindsight_server::_llm_temperature
+  [ "$output" = "fake-temperature" ]
+}
+
+# --- hindsight_server::_llm_extra_body ---
+
+@test "_llm_extra_body reads module.hindsight_server.llm_extra_body as JSON" {
+  STUB_OUTPUT='{"fake_key":1}' mktest::stub_function config::get_json \
+    "module.hindsight_server.llm_extra_body" "null"
+  run hindsight_server::_llm_extra_body
+  [ "$output" = '{"fake_key":1}' ]
 }
 
 # --- hindsight_server::_db_name ---
