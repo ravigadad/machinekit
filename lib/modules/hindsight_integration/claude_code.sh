@@ -37,8 +37,7 @@ hindsight_integration::claude_code::install() {
 }
 
 # Claude Code refuses to add a marketplace under a name already registered from
-# another source. Removing the old one also uninstalls its plugin, which is what
-# makes _ensure_plugin install the pinned version.
+# another source.
 hindsight_integration::claude_code::_ensure_marketplace() {
   local marketplace
   marketplace=${ hindsight_integration::claude_code::_registered_marketplace; }
@@ -52,14 +51,17 @@ hindsight_integration::claude_code::_ensure_marketplace() {
   hindsight_integration::claude_code::_add_marketplace
 }
 
+# An installed plugin can be older than the pinned one. When two profiles share a
+# settings.json, setting up the first hides the second's old marketplace from
+# `claude plugin marketplace list`, so neither it nor its plugin is removed.
 hindsight_integration::claude_code::_ensure_plugin() {
   local plugin_installed
   plugin_installed=${ hindsight_integration::claude_code::_plugin_installed; }
   if [ "$plugin_installed" = true ]; then
-    logging::debug "hindsight_integration::claude_code: hindsight-memory plugin already installed"
-    return 0
+    hindsight_integration::claude_code::_update_plugin
+  else
+    hindsight_integration::claude_code::_install_plugin
   fi
-  hindsight_integration::claude_code::_install_plugin
 }
 
 hindsight_integration::claude_code::_registered_marketplace() {
@@ -99,6 +101,11 @@ hindsight_integration::claude_code::_plugin_installed() {
 hindsight_integration::claude_code::_install_plugin() {
   hindsight_integration::claude_code::_claude_plugin install hindsight-memory@hindsight \
     || lifecycle::fail "hindsight_integration: could not install the hindsight-memory plugin in Claude Code. Fix the error above and re-apply."
+}
+
+hindsight_integration::claude_code::_update_plugin() {
+  hindsight_integration::claude_code::_claude_plugin update hindsight-memory@hindsight --scope user \
+    || lifecycle::fail "hindsight_integration: could not update the hindsight-memory plugin in Claude Code. Fix the error above and re-apply."
 }
 
 # `claude plugin` also edits the .claude/settings.json of the directory it runs in.
