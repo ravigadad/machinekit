@@ -39,8 +39,8 @@ hindsight_integration::claude_code::install() {
   hindsight_integration::claude_code::_ensure_plugin
 }
 
-# Claude Code refuses to add a marketplace under a name already registered from
-# another source.
+# `claude plugin marketplace add` fails while settings.json lists a marketplace named
+# "hindsight" with another source.
 hindsight_integration::claude_code::_ensure_marketplace() {
   local marketplace
   marketplace=${ hindsight_integration::claude_code::_registered_marketplace; }
@@ -54,9 +54,10 @@ hindsight_integration::claude_code::_ensure_marketplace() {
   hindsight_integration::claude_code::_add_marketplace
 }
 
-# An installed plugin can be older than the pinned one. When two profiles share a
-# settings.json, setting up the first hides the second's old marketplace from
-# `claude plugin marketplace list`, so neither it nor its plugin is removed.
+# Removing an old marketplace also uninstalls its plugins, but `claude plugin
+# marketplace list` can leave the old one out when another profile that shares this
+# one's settings.json has already switched to the pinned marketplace. The old one is
+# then never removed, and its plugin is still installed when this function runs.
 hindsight_integration::claude_code::_ensure_plugin() {
   local plugin_installed
   plugin_installed=${ hindsight_integration::claude_code::_plugin_installed; }
