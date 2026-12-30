@@ -88,26 +88,34 @@ stub_marketplace_changes() {
 
 # --- _ensure_plugin ---
 
-@test "_ensure_plugin installs the plugin when absent" {
-  STUB_OUTPUT="false" mktest::stub_function hindsight_integration::claude_code::_plugin_installed
+stub_plugin_changes() {
   mktest::stub_function hindsight_integration::claude_code::_install_plugin
-  hindsight_integration::claude_code::_ensure_plugin
-  mktest::assert_stub_called hindsight_integration::claude_code::_install_plugin
+  mktest::stub_function hindsight_integration::claude_code::_update_plugin
 }
 
-@test "_ensure_plugin skips the install when the plugin is present" {
-  STUB_OUTPUT="true" mktest::stub_function hindsight_integration::claude_code::_plugin_installed
-  mktest::stub_function hindsight_integration::claude_code::_install_plugin
+@test "_ensure_plugin installs the plugin when absent" {
+  STUB_OUTPUT="false" mktest::stub_function hindsight_integration::claude_code::_plugin_installed
+  stub_plugin_changes
   hindsight_integration::claude_code::_ensure_plugin
+  mktest::assert_stub_called hindsight_integration::claude_code::_install_plugin
+  mktest::assert_stub_not_called hindsight_integration::claude_code::_update_plugin
+}
+
+@test "_ensure_plugin updates the plugin when present" {
+  STUB_OUTPUT="true" mktest::stub_function hindsight_integration::claude_code::_plugin_installed
+  stub_plugin_changes
+  hindsight_integration::claude_code::_ensure_plugin
+  mktest::assert_stub_called hindsight_integration::claude_code::_update_plugin
   mktest::assert_stub_not_called hindsight_integration::claude_code::_install_plugin
 }
 
 @test "_ensure_plugin stops when reading the installed plugins fails" {
   STUB_EXIT=97 mktest::stub_function hindsight_integration::claude_code::_plugin_installed
-  mktest::stub_function hindsight_integration::claude_code::_install_plugin
+  stub_plugin_changes
   run hindsight_integration::claude_code::_ensure_plugin
   [ "$status" -eq 97 ]
   mktest::assert_stub_not_called hindsight_integration::claude_code::_install_plugin
+  mktest::assert_stub_not_called hindsight_integration::claude_code::_update_plugin
 }
 
 # --- _registered_marketplace ---
@@ -243,6 +251,21 @@ marketplace_json() {
   STUB_EXIT=1 mktest::stub_function lifecycle::fail
   run ! hindsight_integration::claude_code::_install_plugin
   MATCH="install" mktest::assert_stub_called lifecycle::fail
+}
+
+# --- _update_plugin ---
+
+@test "_update_plugin updates the user's install" {
+  mktest::stub_function hindsight_integration::claude_code::_claude_plugin
+  hindsight_integration::claude_code::_update_plugin
+  mktest::assert_stub_called hindsight_integration::claude_code::_claude_plugin update hindsight-memory@hindsight --scope user
+}
+
+@test "_update_plugin fails when the update fails" {
+  STUB_RETURN=1 mktest::stub_function hindsight_integration::claude_code::_claude_plugin update hindsight-memory@hindsight --scope user
+  STUB_EXIT=1 mktest::stub_function lifecycle::fail
+  run ! hindsight_integration::claude_code::_update_plugin
+  MATCH="update" mktest::assert_stub_called lifecycle::fail
 }
 
 # --- _claude_plugin ---
