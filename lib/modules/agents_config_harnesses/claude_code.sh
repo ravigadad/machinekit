@@ -64,7 +64,9 @@ agents_config_harnesses::claude_code::_agents_md_import_present() {
   claude_md_path="$(agents_config_harnesses::claude_code::_claude_md_path)"
   [ -f "$claude_md_path" ] || return 1
   agents_md_import_line="$(agents_config_harnesses::claude_code::_agents_md_import_line "$agents_config_dir")"
-  grep -qF "$agents_md_import_line" "$claude_md_path"
+  # LC_ALL=C because macOS's sed stops at a byte that isn't valid UTF-8. No pipe,
+  # because grep -q can exit before sed finishes, which pipefail reports as a failure.
+  grep -qxF "$agents_md_import_line" < <(LC_ALL=C sed 's/[[:space:]]*$//' "$claude_md_path")
 }
 
 agents_config_harnesses::claude_code::_skills_link_path() {

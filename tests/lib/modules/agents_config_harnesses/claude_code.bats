@@ -111,6 +111,35 @@ setup() {
   agents_config_harnesses::claude_code::_agents_md_import_present "/agents"
 }
 
+@test "_agents_md_import_present ignores whitespace after the import" {
+  local claude_md_path; claude_md_path="$(mktemp)"
+  STUB_OUTPUT="$claude_md_path" mktest::stub_function agents_config_harnesses::claude_code::_claude_md_path
+  STUB_OUTPUT="@the-import-line" mktest::stub_function agents_config_harnesses::claude_code::_agents_md_import_line "/agents"
+  printf '@the-import-line \n' > "$claude_md_path"
+  agents_config_harnesses::claude_code::_agents_md_import_present "/agents"
+  printf '@the-import-line\r\n' > "$claude_md_path"
+  agents_config_harnesses::claude_code::_agents_md_import_present "/agents"
+}
+
+@test "_agents_md_import_present matches the import's characters literally" {
+  local claude_md_path; claude_md_path="$(mktemp)"
+  printf '@/fake [dir]/AGENTS.md\n' > "$claude_md_path"
+  STUB_OUTPUT="$claude_md_path" mktest::stub_function agents_config_harnesses::claude_code::_claude_md_path
+  STUB_OUTPUT="@/fake [dir]/AGENTS.md" mktest::stub_function agents_config_harnesses::claude_code::_agents_md_import_line "/agents"
+  agents_config_harnesses::claude_code::_agents_md_import_present "/agents"
+}
+
+@test "_agents_md_import_present finds the import below a byte that isn't valid UTF-8" {
+  local claude_md_path; claude_md_path="$(mktemp)"
+  printf 'caf\xe9\n@the-import-line\n' > "$claude_md_path"
+  STUB_OUTPUT="$claude_md_path" mktest::stub_function agents_config_harnesses::claude_code::_claude_md_path
+  STUB_OUTPUT="@the-import-line" mktest::stub_function agents_config_harnesses::claude_code::_agents_md_import_line "/agents"
+  # In the C locale, macOS's sed doesn't stop at this byte, so this test would pass
+  # even if _agents_md_import_present ran sed without LC_ALL=C.
+  export LC_ALL=en_US.UTF-8
+  agents_config_harnesses::claude_code::_agents_md_import_present "/agents"
+}
+
 @test "_agents_md_import_present is false when CLAUDE.md is absent" {
   STUB_OUTPUT="/nonexistent/CLAUDE.md" mktest::stub_function agents_config_harnesses::claude_code::_claude_md_path
   run ! agents_config_harnesses::claude_code::_agents_md_import_present "/agents"
@@ -119,6 +148,14 @@ setup() {
 @test "_agents_md_import_present is false when the import line is missing" {
   local claude_md_path; claude_md_path="$(mktemp)"
   printf 'unrelated content\n' > "$claude_md_path"
+  STUB_OUTPUT="$claude_md_path" mktest::stub_function agents_config_harnesses::claude_code::_claude_md_path
+  STUB_OUTPUT="@the-import-line" mktest::stub_function agents_config_harnesses::claude_code::_agents_md_import_line "/agents"
+  run ! agents_config_harnesses::claude_code::_agents_md_import_present "/agents"
+}
+
+@test "_agents_md_import_present is false when the import line is only part of a longer line" {
+  local claude_md_path; claude_md_path="$(mktemp)"
+  printf '%s\n' '@the-import-line.backup' 'about @the-import-line' > "$claude_md_path"
   STUB_OUTPUT="$claude_md_path" mktest::stub_function agents_config_harnesses::claude_code::_claude_md_path
   STUB_OUTPUT="@the-import-line" mktest::stub_function agents_config_harnesses::claude_code::_agents_md_import_line "/agents"
   run ! agents_config_harnesses::claude_code::_agents_md_import_present "/agents"
