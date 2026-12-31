@@ -301,6 +301,7 @@ marketplace_json() {
 @test "write_config writes a 600 json with the connection and bank settings" {
   local dest; dest="$(mktemp -d)/sub/claude-code.json"
   STUB_OUTPUT="$dest" mktest::stub_function hindsight_integration::claude_code::_config_path
+  mktest::stub_function hindsight_integration::claude_code::_require_supported_version
   mktest::stub_function hindsight_integration::claude_code::_register_mcp_servers
   STUB_OUTPUT='{}' mktest::stub_function hindsight_integration::claude_code::_retain_config_json '{}'
   hindsight_integration::claude_code::write_config "http://memory-server:8888" "tok123" "work" $'coding\npersonal' $'coding\nmusic' '{}'
@@ -311,7 +312,7 @@ marketplace_json() {
   [ "$(jq -r '.dynamicBankId' "$dest")" = "true" ]
   [ "$(jq -c '.dynamicBankGranularity' "$dest")" = '["project"]' ]
   [ "$(jq -c '.recallAdditionalBanks' "$dest")" = '["coding","personal"]' ]
-  mktest::assert_stub_called hindsight_integration::claude_code::_register_mcp_servers "http://memory-server:8888" "tok123" $'coding\nmusic'
+  mktest::assert_stub_called hindsight_integration::claude_code::_register_mcp_servers "http://memory-server:8888" $'coding\nmusic'
 }
 
 @test "write_config emits an empty recallAdditionalBanks when none are configured" {
@@ -333,6 +334,107 @@ marketplace_json() {
   [ "$(jq -r '.fakeRetainKey' "$dest")" = "fake-value" ]
   # The connection settings survive the merge.
   [ "$(jq -r '.hindsightApiUrl' "$dest")" = "http://memory-server:8888" ]
+}
+
+@test "write_config keeps the token out of jq's arguments" {
+  local dest; dest="$(mktemp -d)/sub/claude-code.json"
+  STUB_OUTPUT="$dest" mktest::stub_function hindsight_integration::claude_code::_config_path
+  STUB_OUTPUT='{}' mktest::stub_function hindsight_integration::claude_code::_retain_config_json '{}'
+  mktest::stub_function hindsight_integration::claude_code::_register_mcp_servers
+  jq() { printf '%s\n' "$@" >> "$BATS_TEST_TMPDIR/jq.arguments"; command jq "$@"; }
+  hindsight_integration::claude_code::write_config "http://memory-server:8888" "tok123" "coding" "" "" '{}'
+  run cat "$BATS_TEST_TMPDIR/jq.arguments"
+  [[ "$output" == *"hindsightApiToken"* ]]
+  [[ "$output" != *"tok123"* ]]
+}
+
+@test "write_config changes nothing when tools banks need a newer Claude Code" {
+  local dest="$BATS_TEST_TMPDIR/sub/claude-code.json"
+  STUB_OUTPUT="$dest" mktest::stub_function hindsight_integration::claude_code::_config_path
+  STUB_OUTPUT='{}' mktest::stub_function hindsight_integration::claude_code::_retain_config_json '{}'
+  STUB_EXIT=97 mktest::stub_function hindsight_integration::claude_code::_require_supported_version
+  mktest::stub_function hindsight_integration::claude_code::_register_mcp_servers
+  run hindsight_integration::claude_code::write_config "http://memory-server:8888" "tok123" "coding" "" "fake-bank" '{}'
+  [ "$status" -eq 97 ]
+  [ ! -e "$(dirname "$dest")" ]
+  mktest::assert_stub_not_called hindsight_integration::claude_code::_register_mcp_servers
+}
+
+@test "write_config accepts any Claude Code version when there are no tools banks" {
+  local dest="$BATS_TEST_TMPDIR/sub/claude-code.json"
+  STUB_OUTPUT="$dest" mktest::stub_function hindsight_integration::claude_code::_config_path
+  STUB_OUTPUT='{}' mktest::stub_function hindsight_integration::claude_code::_retain_config_json '{}'
+  STUB_EXIT=97 mktest::stub_function hindsight_integration::claude_code::_require_supported_version
+  mktest::stub_function hindsight_integration::claude_code::_register_mcp_servers
+  run hindsight_integration::claude_code::write_config "http://memory-server:8888" "tok123" "coding" "fake-bank" "" '{}'
+  [ "$status" -eq 0 ]
+  [ -f "$dest" ]
+}
+
+# --- _require_supported_version ---
+
+@test "_require_supported_version accepts a version that meets the minimum" {
+  STUB_OUTPUT="fake-version" mktest::stub_function hindsight_integration::claude_code::_claude_version
+  mktest::stub_function hindsight_integration::claude_code::_version_at_least \
+    "fake-version" "$_HINDSIGHT_CLAUDE_CODE_MINIMUM_VERSION"
+  STUB_EXIT=1 mktest::stub_function lifecycle::fail
+  run hindsight_integration::claude_code::_require_supported_version
+  [ "$status" -eq 0 ]
+}
+
+@test "_require_supported_version fails, naming both versions, below the minimum" {
+  STUB_OUTPUT="fake-version" mktest::stub_function hindsight_integration::claude_code::_claude_version
+  STUB_RETURN=1 mktest::stub_function hindsight_integration::claude_code::_version_at_least \
+    "fake-version" "$_HINDSIGHT_CLAUDE_CODE_MINIMUM_VERSION"
+  STUB_EXIT=1 mktest::stub_function lifecycle::fail
+  run ! hindsight_integration::claude_code::_require_supported_version
+  MATCH="$_HINDSIGHT_CLAUDE_CODE_MINIMUM_VERSION.*fake-version" mktest::assert_stub_called lifecycle::fail
+}
+
+@test "_require_supported_version stops when reading the version fails" {
+  STUB_EXIT=97 mktest::stub_function hindsight_integration::claude_code::_claude_version
+  mktest::stub_function hindsight_integration::claude_code::_version_at_least
+  run hindsight_integration::claude_code::_require_supported_version
+  [ "$status" -eq 97 ]
+}
+
+# --- _claude_version ---
+
+@test "_claude_version returns the number from claude --version" {
+  STUB_OUTPUT="12.34.567 (Claude Code)" mktest::stub_function claude --version
+  run hindsight_integration::claude_code::_claude_version
+  [ "$status" -eq 0 ]
+  [ "$output" = "12.34.567" ]
+}
+
+@test "_claude_version fails when claude --version fails" {
+  STUB_OUTPUT="12.34.567 (Claude Code)" STUB_RETURN=1 mktest::stub_function claude --version
+  STUB_EXIT=1 mktest::stub_function lifecycle::fail
+  run ! hindsight_integration::claude_code::_claude_version
+  MATCH="could not read" mktest::assert_stub_called lifecycle::fail
+}
+
+@test "_claude_version fails when claude --version's output doesn't start with a version" {
+  STUB_OUTPUT="1234-56-78 12.34.567" mktest::stub_function claude --version
+  STUB_EXIT=1 mktest::stub_function lifecycle::fail
+  run ! hindsight_integration::claude_code::_claude_version
+  MATCH="could not read" mktest::assert_stub_called lifecycle::fail
+}
+
+# --- _version_at_least ---
+
+@test "_version_at_least accepts the minimum and anything newer" {
+  hindsight_integration::claude_code::_version_at_least "2.1.85" "2.1.85"
+  hindsight_integration::claude_code::_version_at_least "2.1.100" "2.1.85"
+  hindsight_integration::claude_code::_version_at_least "2.2.0" "2.1.85"
+  hindsight_integration::claude_code::_version_at_least "10.0.0" "2.1.85"
+}
+
+@test "_version_at_least rejects anything older" {
+  run ! hindsight_integration::claude_code::_version_at_least "2.1.84" "2.1.85"
+  run ! hindsight_integration::claude_code::_version_at_least "2.1.9" "2.1.85"
+  run ! hindsight_integration::claude_code::_version_at_least "2.0.100" "2.1.85"
+  run ! hindsight_integration::claude_code::_version_at_least "1.9.100" "2.1.85"
 }
 
 # --- _retain_config_json ---
@@ -359,45 +461,124 @@ marketplace_json() {
 
 # --- _register_mcp_servers ---
 
-@test "_register_mcp_servers adds a server for a missing tools bank" {
-  STUB_RETURN=1 mktest::stub_function hindsight_integration::claude_code::_mcp_server_present "coding"
-  mktest::stub_function claude
-  hindsight_integration::claude_code::_register_mcp_servers "http://memory-server:8888" "tok" "coding"
-  mktest::assert_stub_called claude "mcp" "add" "-s" "user" "-t" "http" "hindsight-coding" "http://memory-server:8888/mcp/coding/" "--header" "Authorization: Bearer tok"
+@test "_register_mcp_servers ensures a server at each bank's URL" {
+  mktest::stub_function hindsight_integration::claude_code::_ensure_mcp_server
+  run hindsight_integration::claude_code::_register_mcp_servers "http://memory-server:8888" $'coding\nmusic'
+  [ "$status" -eq 0 ]
+  TIMES=2 mktest::assert_stub_called hindsight_integration::claude_code::_ensure_mcp_server
+  mktest::assert_stub_called hindsight_integration::claude_code::_ensure_mcp_server \
+    "coding" "http://memory-server:8888/mcp/coding/"
+  mktest::assert_stub_called hindsight_integration::claude_code::_ensure_mcp_server \
+    "music" "http://memory-server:8888/mcp/music/"
 }
 
-@test "_register_mcp_servers skips a tools bank already registered" {
-  mktest::stub_function hindsight_integration::claude_code::_mcp_server_present "coding"
-  mktest::stub_function claude
-  hindsight_integration::claude_code::_register_mcp_servers "http://memory-server:8888" "tok" "coding"
-  mktest::assert_stub_not_called claude
+@test "_register_mcp_servers drops a trailing slash from the server URL" {
+  mktest::stub_function hindsight_integration::claude_code::_ensure_mcp_server
+  run hindsight_integration::claude_code::_register_mcp_servers "http://memory-server:8888/" "coding"
+  [ "$status" -eq 0 ]
+  mktest::assert_stub_called hindsight_integration::claude_code::_ensure_mcp_server \
+    "coding" "http://memory-server:8888/mcp/coding/"
 }
 
 @test "_register_mcp_servers does nothing when there are no tools banks" {
+  mktest::stub_function hindsight_integration::claude_code::_ensure_mcp_server
+  run hindsight_integration::claude_code::_register_mcp_servers "http://memory-server:8888" ""
+  [ "$status" -eq 0 ]
+  mktest::assert_stub_not_called hindsight_integration::claude_code::_ensure_mcp_server
+}
+
+# --- _ensure_mcp_server ---
+
+@test "_ensure_mcp_server registers a user-scope server for a bank without one" {
+  STUB_RETURN=1 mktest::stub_function hindsight_integration::claude_code::_mcp_server_present "fake-bank"
+  STUB_OUTPUT="fake-json" mktest::stub_function \
+    hindsight_integration::claude_code::_mcp_server_json "http://fake-server/fake-path/"
   mktest::stub_function claude
-  hindsight_integration::claude_code::_register_mcp_servers "http://memory-server:8888" "tok" ""
+  hindsight_integration::claude_code::_ensure_mcp_server "fake-bank" "http://fake-server/fake-path/"
+  mktest::assert_stub_called claude mcp add-json -s user hindsight-fake-bank fake-json
+}
+
+@test "_ensure_mcp_server leaves a bank's existing server alone" {
+  mktest::stub_function hindsight_integration::claude_code::_mcp_server_present "fake-bank"
+  mktest::stub_function hindsight_integration::claude_code::_mcp_server_json
+  mktest::stub_function claude
+  hindsight_integration::claude_code::_ensure_mcp_server "fake-bank" "http://fake-server/fake-path/"
   mktest::assert_stub_not_called claude
 }
 
-@test "_register_mcp_servers adds each missing bank in a multi-line list" {
-  STUB_RETURN=1 mktest::stub_function hindsight_integration::claude_code::_mcp_server_present "coding"
-  STUB_RETURN=1 mktest::stub_function hindsight_integration::claude_code::_mcp_server_present "personal"
-  mktest::stub_function claude
-  hindsight_integration::claude_code::_register_mcp_servers "http://memory-server:8888" "tok" $'coding\npersonal'
-  mktest::assert_stub_called claude "mcp" "add" "-s" "user" "-t" "http" "hindsight-coding" "http://memory-server:8888/mcp/coding/" "--header" "Authorization: Bearer tok"
-  mktest::assert_stub_called claude "mcp" "add" "-s" "user" "-t" "http" "hindsight-personal" "http://memory-server:8888/mcp/personal/" "--header" "Authorization: Bearer tok"
+# --- _mcp_server_json ---
+
+@test "_mcp_server_json describes an HTTP server that gets its headers from a command" {
+  STUB_OUTPUT='fake "quoted" command' mktest::stub_function hindsight_integration::claude_code::_headers_helper
+  run hindsight_integration::claude_code::_mcp_server_json "http://fake-server/mcp/fake-bank/"
+  [ "$status" -eq 0 ]
+  [ "$(jq -cS . <<< "$output")" = \
+    '{"headersHelper":"fake \"quoted\" command","type":"http","url":"http://fake-server/mcp/fake-bank/"}' ]
+}
+
+# --- _headers_helper ---
+
+@test "_headers_helper is a command that prints the config file's current token as a header" {
+  local config_path="$BATS_TEST_TMPDIR/it's a \$HOME dir/config.json" headers_helper
+  mkdir -p "$(dirname "$config_path")"
+  STUB_OUTPUT="$config_path" mktest::stub_function hindsight_integration::claude_code::_config_path
+  headers_helper="$(hindsight_integration::claude_code::_headers_helper)"
+  printf '{"hindsightApiUrl":"http://fake-server","hindsightApiToken":"fake-token"}' > "$config_path"
+  run env PATH= CLAUDE_CODE_MCP_SERVER_URL="http://fake-server/mcp/fake-bank/" /bin/sh -c "$headers_helper"
+  [ "$status" -eq 0 ]
+  [ "$output" = '{"Authorization":"Bearer fake-token"}' ]
+}
+
+@test "_headers_helper's command ignores a trailing slash on the config file's server URL" {
+  local config_path="$BATS_TEST_TMPDIR/config.json" headers_helper
+  STUB_OUTPUT="$config_path" mktest::stub_function hindsight_integration::claude_code::_config_path
+  printf '{"hindsightApiUrl":"http://fake-server/","hindsightApiToken":"fake-token"}' > "$config_path"
+  headers_helper="$(hindsight_integration::claude_code::_headers_helper)"
+  run env CLAUDE_CODE_MCP_SERVER_URL="http://fake-server/mcp/fake-bank/" /bin/sh -c "$headers_helper"
+  [ "$status" -eq 0 ]
+  [ "$output" = '{"Authorization":"Bearer fake-token"}' ]
+}
+
+@test "_headers_helper's command prints no token for another server" {
+  local config_path="$BATS_TEST_TMPDIR/config.json" headers_helper
+  STUB_OUTPUT="$config_path" mktest::stub_function hindsight_integration::claude_code::_config_path
+  printf '{"hindsightApiUrl":"http://fake-server","hindsightApiToken":"fake-token"}' > "$config_path"
+  headers_helper="$(hindsight_integration::claude_code::_headers_helper)"
+  run env CLAUDE_CODE_MCP_SERVER_URL="http://fake-server.other/http://fake-server/mcp/fake-bank/" /bin/sh -c "$headers_helper"
+  [ "$status" -eq 0 ]
+  [ "$output" = '{}' ]
+}
+
+@test "_headers_helper's command fails without printing the token when Claude Code doesn't give the server's URL" {
+  local config_path="$BATS_TEST_TMPDIR/config.json" headers_helper
+  STUB_OUTPUT="$config_path" mktest::stub_function hindsight_integration::claude_code::_config_path
+  printf '{"hindsightApiUrl":"http://fake-server","hindsightApiToken":"fake-token"}' > "$config_path"
+  headers_helper="$(hindsight_integration::claude_code::_headers_helper)"
+  run env -u CLAUDE_CODE_MCP_SERVER_URL /bin/sh -c "$headers_helper"
+  [ "$status" -ne 0 ]
+  [[ "$output" != *"fake-token"* ]]
 }
 
 # --- _mcp_server_present ---
 
-@test "_mcp_server_present is true when claude mcp list shows the server" {
-  STUB_OUTPUT="hindsight-coding  http://memory-server:8888/mcp/coding/" mktest::stub_function claude "mcp" "list"
-  hindsight_integration::claude_code::_mcp_server_present "coding"
+@test "_mcp_server_present is true, and prints nothing, when claude has the bank's server" {
+  STUB_OUTPUT="fake-server-details" STUB_ERROR="fake-warning" \
+    mktest::stub_function claude mcp get hindsight-coding
+  run hindsight_integration::claude_code::_mcp_server_present "coding"
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
 }
 
-@test "_mcp_server_present is false when the server is absent" {
-  STUB_OUTPUT="some-other-server  http://example" mktest::stub_function claude "mcp" "list"
+@test "_mcp_server_present is false when claude doesn't have the bank's server" {
+  STUB_RETURN=1 mktest::stub_function claude mcp get hindsight-coding
   run ! hindsight_integration::claude_code::_mcp_server_present "coding"
+  mktest::assert_stub_called claude mcp get hindsight-coding
+}
+
+@test "_mcp_server_present looks from the root directory" {
+  claude() { printf '%s' "$PWD" > "$BATS_TEST_TMPDIR/claude.directory"; }
+  hindsight_integration::claude_code::_mcp_server_present "coding"
+  [ "$(cat "$BATS_TEST_TMPDIR/claude.directory")" = "/" ]
 }
 
 # --- _config_path ---
